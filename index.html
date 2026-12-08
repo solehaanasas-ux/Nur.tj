@@ -1028,34 +1028,69 @@ function buildGeminiBody(input, opts) {
   return { contents: [{ role: "user", parts }] };
 }
 
+const RETRY_DELAYS = [5000, 10000, 20000]; // задержки: 5с, 10с, 20с
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
 async function geminiCall(input, opts) {
   const body = buildGeminiBody(input, opts);
-  const res = await fetch(GEMINI_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
-  if (!res.ok) { const e = await res.text(); throw new Error("Gemini error: " + res.status + " " + e); }
-  const d = await res.json();
-  const text = d.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  return { text };
+  let lastErr;
+  for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+    try {
+      const res = await fetch(GEMINI_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      if (res.status === 429) {
+        if (attempt < RETRY_DELAYS.length) { await sleep(RETRY_DELAYS[attempt]); continue; }
+        throw new Error("rate_limit_429");
+      }
+      if (!res.ok) { const e = await res.text(); throw new Error("Gemini error: " + res.status + " " + e); }
+      const d = await res.json();
+      return { text: d.candidates?.[0]?.content?.parts?.[0]?.text || "" };
+    } catch(e) {
+      if (e.name === "AbortError") throw e;
+      lastErr = e;
+      if (attempt < RETRY_DELAYS.length && !e.message?.includes("Gemini error")) { await sleep(RETRY_DELAYS[attempt]); continue; }
+      throw e;
+    }
+  }
+  throw lastErr;
 }
 
 async function geminiStream(input, opts) {
   const body = buildGeminiBody(input, opts);
-  const res = await fetch(GEMINI_STREAM_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
-  if (!res.ok) { const e = await res.text(); throw new Error("Gemini error: " + res.status + " " + e); }
-  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "", full = "";
-  while (true) {
-    const { done, value } = await reader.read(); if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split("\n"); buf = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      try {
-        const chunk = JSON.parse(line.slice(6));
-        const piece = chunk.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        if (piece) { full += piece; if (opts && opts.onText) opts.onText({ text: full }); }
-      } catch (e) {}
+  let lastErr;
+  for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+    try {
+      const res = await fetch(GEMINI_STREAM_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      if (res.status === 429) {
+        if (attempt < RETRY_DELAYS.length) {
+          if (opts && opts.onText) opts.onText({ text: "⏳ " + (attempt === 0 ? "5" : attempt === 1 ? "10" : "20") + " сек..." });
+          await sleep(RETRY_DELAYS[attempt]); continue;
+        }
+        throw new Error("rate_limit_429");
+      }
+      if (!res.ok) { const e = await res.text(); throw new Error("Gemini error: " + res.status + " " + e); }
+      const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "", full = "";
+      while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n"); buf = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          try {
+            const chunk = JSON.parse(line.slice(6));
+            const piece = chunk.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            if (piece) { full += piece; if (opts && opts.onText) opts.onText({ text: full }); }
+          } catch (e) {}
+        }
+      }
+      return { text: full };
+    } catch(e) {
+      if (e.name === "AbortError") throw e;
+      lastErr = e;
+      if (attempt < RETRY_DELAYS.length && !e.message?.includes("Gemini error")) { await sleep(RETRY_DELAYS[attempt]); continue; }
+      throw e;
     }
   }
-  return { text: full };
+  throw lastErr;
 }
 
 /* sample — совместимый с Claude интерфейс */
