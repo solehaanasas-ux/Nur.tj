@@ -1002,9 +1002,10 @@ function md(s) {
 }
 
 /* ИИ: Gemini API адаптер */
-const GEMINI_KEY = "AQ.Ab8RN6JfvHGeNfnAZ-vky0aqeWwvsrIwrIphKBMpvCK4D6XkJQ";
-const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + GEMINI_KEY;
-const GEMINI_STREAM_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse&key=" + GEMINI_KEY;
+const GEMINI_KEY = "AQ.Ab8RN6Joy-NRJ1jX3Mt_kGp7jCUUPSVFEdwJDAXzEcpvM57vLQ";
+const MODELS = ["gemini-flash-latest","gemini-2.5-flash","gemini-2.0-flash"];
+let MODEL_I = 0;
+function gUrl(stream){ return "https://generativelanguage.googleapis.com/v1beta/models/"+MODELS[MODEL_I]+(stream?":streamGenerateContent?alt=sse&key=":":generateContent?key=")+GEMINI_KEY; }
 
 function buildGeminiBody(input, opts) {
   let parts = [];
@@ -1036,7 +1037,8 @@ async function geminiCall(input, opts) {
   let lastErr;
   for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
     try {
-      const res = await fetch(GEMINI_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      const res = await fetch(gUrl(false), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      if ((res.status === 404 || res.status === 400) && MODEL_I < MODELS.length - 1) { MODEL_I++; attempt--; continue; }
       if (res.status === 429) {
         if (attempt < RETRY_DELAYS.length) { await sleep(RETRY_DELAYS[attempt]); continue; }
         throw new Error("rate_limit_429");
@@ -1059,7 +1061,8 @@ async function geminiStream(input, opts) {
   let lastErr;
   for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
     try {
-      const res = await fetch(GEMINI_STREAM_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      const res = await fetch(gUrl(true), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: opts && opts.signal });
+      if ((res.status === 404 || res.status === 400) && MODEL_I < MODELS.length - 1) { MODEL_I++; attempt--; continue; }
       if (res.status === 429) {
         if (attempt < RETRY_DELAYS.length) {
           if (opts && opts.onText) opts.onText({ text: "⏳ " + (attempt === 0 ? "5" : attempt === 1 ? "10" : "20") + " сек..." });
@@ -1116,9 +1119,10 @@ async function jsonAsk(prompt, o) {
   }
 }
 function errText(e) {
-  const msg = e && (e.message || e.code || "");
-  if (msg.includes("429") || msg.includes("rate")) return t("err.rate");
-  return t("err.generic");
+  const msg = (e && (e.message || e.code)) || "";
+  if (msg.startsWith("rate_limit_429") || msg.startsWith("Gemini error: 429")) return t("err.rate");
+  console.error("AI error:", msg);
+  return t("err.generic") + (msg ? " [" + msg.slice(0, 160) + "]" : "");
 }
 async function needAI(errEl) {
   if (!sample) { errEl.textContent = t("err.off"); errEl.hidden = false; return false; }
